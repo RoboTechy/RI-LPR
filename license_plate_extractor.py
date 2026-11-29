@@ -153,6 +153,36 @@ VEHICLE_CLASS_IDS = (2, 5, 7)
 # in-region plate on - each costs one plate-detector run.
 MAX_VEHICLES_TRIED = 4
 
+# A vehicle whose box does not touch a lane's region at all cannot carry a
+# plate inside it, so it is skipped without running the plate detector (and
+# the slow general-purpose fallback behind it) on it. Checked on a coarse
+# mask of the region, built once per region.
+_REGION_MASK_SIZE = (160, 90)  # width, height
+_region_masks = {}
+
+
+def _region_mask(lane_region):
+    key = tuple(tuple(point) for point in lane_region)
+    mask = _region_masks.get(key)
+    if mask is None:
+        width, height = _REGION_MASK_SIZE
+        mask = np.zeros((height, width), np.uint8)
+        points = np.rint(np.asarray(lane_region, dtype=np.float64) * (width - 1, height - 1)).astype(np.int32)
+        cv2.fillPoly(mask, [points], 1)
+        _region_masks[key] = mask
+    return mask
+
+
+def _box_touches_region(mask, box, width, height):
+    """True if the (xmin, ymin, xmax, ymax) pixel box overlaps the region
+    (slightly generous - rounds outwards)."""
+    mask_height, mask_width = mask.shape
+    x1 = max(int(box[0] / width * mask_width), 0)
+    x2 = min(int(box[2] / width * mask_width) + 1, mask_width)
+    y1 = max(int(box[1] / height * mask_height), 0)
+    y2 = min(int(box[3] / height * mask_height) + 1, mask_height)
+    return x2 > x1 and y2 > y1 and bool(mask[y1:y2, x1:x2].any())
+
 # General-purpose (not Iran-specific) plate detector, used only as a
 # fallback - see _detect_plate_box(). A rectangular plate looks roughly
 # the same shape on any vehicle/country, so this generalizes to vehicle
@@ -254,8 +284,10 @@ def detect_and_crop_plate(image_name, debug=False, show=False, prefix="image",
         def inside(x, y):
             return cv2.pointPolygonTest(region, (float(x) / width, float(y) / height), False) >= 0
 
+        mask = _region_mask(lane_region)
+        touching = [box for box in sorted_car_boxes if _box_touches_region(mask, box, width, height)]
         vehicle_in_lane = False
-        for candidate in sorted_car_boxes[:MAX_VEHICLES_TRIED]:
+        for candidate in touching[:MAX_VEHICLES_TRIED]:
             x1, y1 = max(int(candidate[0]), 0), max(int(candidate[1]), 0)
             x2, y2 = int(candidate[2]), int(candidate[3])
             crop = img[y1:y2, x1:x2]
