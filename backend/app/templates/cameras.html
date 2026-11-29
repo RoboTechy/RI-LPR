@@ -81,30 +81,41 @@
   {% endif %}
 </div>
 <script>
-  // Fetched after the page has already rendered, on purpose - the
-  // relay service (Raspberry Pi) may not even be reachable yet, and
-  // this must never delay showing the camera list itself.
-  fetch('/admin/cameras/lights-status')
-    .then((r) => r.json())
-    .then((lights) => {
-      document.querySelectorAll('.light-status').forEach((el) => {
-        const color = lights[el.dataset.line];
-        if (color === 'green') {
-          el.textContent = 'سبز';
-          el.className = 'pill success light-status';
-        } else if (color === 'red') {
-          el.textContent = 'قرمز';
-          el.className = 'pill danger light-status';
-        } else {
-          el.textContent = 'نامشخص';
-          el.className = 'pill neutral light-status';
-        }
-      });
-    })
-    .catch(() => {
-      document.querySelectorAll('.light-status').forEach((el) => {
+  // The light colours are fetched after the page has rendered, on purpose -
+  // the light controller (Raspberry Pi / Arduino) may be slow or not even
+  // reachable, and that must never delay showing the camera list - and then
+  // again every few seconds, so a green that lasts only 30 s shows up while
+  // it lasts. One request at a time; paused while the tab is hidden.
+  const REFRESH_MS = 2000;
+  let refreshTimer = null;
+
+  function showLights(lights) {
+    document.querySelectorAll('.light-status').forEach((el) => {
+      const color = lights ? lights[el.dataset.line] : undefined;
+      if (color === 'green') {
+        el.textContent = 'سبز';
+        el.className = 'pill success light-status';
+      } else if (color === 'red') {
+        el.textContent = 'قرمز';
+        el.className = 'pill danger light-status';
+      } else {
         el.textContent = 'نامشخص';
-      });
+        el.className = 'pill neutral light-status';
+      }
     });
+  }
+
+  function refreshLights() {
+    clearTimeout(refreshTimer);
+    if (document.hidden) return;
+    fetch('/admin/cameras/lights-status', { cache: 'no-store', credentials: 'same-origin' })
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error('bad response'))))
+      .then(showLights)
+      .catch(() => showLights(null))
+      .finally(() => { refreshTimer = setTimeout(refreshLights, REFRESH_MS); });
+  }
+
+  document.addEventListener('visibilitychange', refreshLights);
+  refreshLights();
 </script>
 {% endblock %}
