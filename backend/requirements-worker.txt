@@ -4,12 +4,19 @@
 # instead of the .pt ones).
 sqlalchemy==2.0.36
 psycopg2-binary==2.9.10
-opencv-python-headless
-ultralytics
-onnx
-onnxruntime
-onnxslim
-open-image-models[onnx]
+# Versions pinned to what the working worker image had on 2026-11-29 (taken
+# from `pip freeze` in the running container). Unpinned, every rebuild with a
+# cold cache silently installed the newest releases. To upgrade on purpose:
+# change the version here, rebuild, test a camera, and keep the result.
+numpy==2.4.6
+opencv-python-headless==5.0.0.93
+# also installed (pulled in by open-image-models) - pinned so it cannot move
+opencv-python==5.0.0.93
+ultralytics==8.4.213
+onnx==1.23.2
+onnxruntime==1.32.0
+onnxslim==0.1.99
+open-image-models[onnx]==0.6.0
 
 # tiny internal HTTP API for the admin panel's per-camera "تست ارتباط"
 # button (test_server.py) - see its own docstring.
