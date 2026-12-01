@@ -190,6 +190,18 @@ VEHICLE_CLASS_IDS = (2, 5, 7)
 # in-region plate on - each costs one plate-detector run.
 MAX_VEHICLES_TRIED = 4
 
+
+class PlateOutsideRegion(ValueError):
+    """A plate WAS found, but outside the lane's region. Only raised when the
+    caller asks for it (report_rejected=True - the admin panel's test page,
+    to draw where the plate is); `boxes` are (xmin, ymin, xmax, ymax) in the
+    full frame."""
+
+    def __init__(self, message, boxes):
+        super().__init__(message)
+        self.boxes = boxes
+
+
 # A vehicle whose box does not touch a lane's region at all cannot carry a
 # plate inside it, so it is skipped without running the plate detector (and
 # the slow general-purpose fallback behind it) on it. Checked on a coarse
@@ -269,7 +281,7 @@ def _detect_plate_box(cropped_vehicle_image, plate_model_path, accept_box=None):
 
 def detect_and_crop_plate(image_name, debug=False, show=False, prefix="image",
                            plate_model_path=DEFAULT_PLATE_MODEL_PATH,
-                           return_vehicle_crop=False, return_boxes=False, lane_region=None):
+                           return_vehicle_crop=False, return_boxes=False, lane_region=None, report_rejected=False):
     """Detect the car/truck, then the plate within it, and return the cropped plate image (RGB).
 
     Split out of extract_digits() so other pipelines (e.g. a character
@@ -346,6 +358,18 @@ def detect_and_crop_plate(image_name, debug=False, show=False, prefix="image",
                 license_box = plate
                 break
         if license_box is None:
+            if report_rejected:
+                found = []
+                for candidate in touching[:MAX_VEHICLES_TRIED]:
+                    x1, y1 = max(int(candidate[0]), 0), max(int(candidate[1]), 0)
+                    crop = img[y1:int(candidate[3]), x1:int(candidate[2])]
+                    if crop.size == 0:
+                        continue
+                    box = _detect_plate_box(crop, plate_model_path)
+                    if box is not None:
+                        found.append([float(box[0]) + x1, float(box[1]) + y1, float(box[2]) + x1, float(box[3]) + y1])
+                if found:
+                    raise PlateOutsideRegion("A license plate was found, but it is outside the lane border.", found)
             if vehicle_in_lane:
                 raise ValueError("No license plate detected in the cropped vehicle image.")
             raise ValueError("No cars or trucks detected whose license plate is inside the lane region.")
@@ -492,7 +516,7 @@ def extract_digits(image_name, min_area=0.005, max_area=0.05, debug=False, show=
 
 
 def read_plate(image_name, char_model_path=DEFAULT_CHAR_MODEL_PATH,
-                plate_model_path=DEFAULT_PLATE_MODEL_PATH, lane_region=None):
+                plate_model_path=DEFAULT_PLATE_MODEL_PATH, lane_region=None, report_rejected=False):
     """Full pipeline (vehicle -> plate -> characters), with a hard pass/fail
     gate instead of a printed warning - this is what a production worker
     should call, not detect_and_crop_plate()/the char model directly.
@@ -525,7 +549,8 @@ def read_plate(image_name, char_model_path=DEFAULT_CHAR_MODEL_PATH,
     """
     plate_crop, vehicle_crop, vehicle_box, plate_box = detect_and_crop_plate(
         image_name, plate_model_path=plate_model_path,
-        return_vehicle_crop=True, return_boxes=True, lane_region=lane_region)
+        return_vehicle_crop=True, return_boxes=True, lane_region=lane_region,
+        report_rejected=report_rejected)
 
     char_model = _get_char_detector(char_model_path)
     # agnostic_nms: two overlapping boxes of DIFFERENT classes on the same

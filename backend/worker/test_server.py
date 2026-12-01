@@ -25,7 +25,7 @@ from pipeline_utils import CHAR_MODEL_PATH, LANE_REGIONS, PLATE_MODEL_PATH, form
 
 from app import models  # noqa: E402
 from app.database import SessionLocal  # noqa: E402
-from license_plate_extractor import read_plate  # noqa: E402
+from license_plate_extractor import PlateOutsideRegion, read_plate  # noqa: E402
 
 app = FastAPI(title="RI-LPR worker internal test API")
 
@@ -136,8 +136,15 @@ def test_camera(camera_id: int):
         cv2.imwrite(tmp_path, frame)
         result = read_plate(
             tmp_path, char_model_path=CHAR_MODEL_PATH, plate_model_path=PLATE_MODEL_PATH,
-            lane_region=lane_region,
+            lane_region=lane_region, report_rejected=True,
         )
+    except PlateOutsideRegion as exc:
+        # The plate IS there, just outside this line's border - draw it in
+        # red so the cause is obvious (border too tight, or another lane).
+        for x1, y1, x2, y2 in exc.boxes:
+            cv2.rectangle(annotated, (int(x1), int(y1)), (int(x2), int(y2)), (255, 0, 0), 3)  # RGB: red
+        ocr_reason = "پلاک پیدا شد ولی بیرون از محدودهٔ مجاز (خط آبی) است - کادر قرمز"
+        result = None
     except ValueError as exc:
         # expected/common case: no truck (or no plate on it) in this
         # particular frame - not a real error, just nothing to draw.
