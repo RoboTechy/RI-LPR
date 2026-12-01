@@ -25,7 +25,7 @@ from pipeline_utils import CHAR_MODEL_PATH, LANE_REGIONS, PLATE_MODEL_PATH, form
 
 from app import models  # noqa: E402
 from app.database import SessionLocal  # noqa: E402
-from license_plate_extractor import PlateOutsideRegion, read_plate  # noqa: E402
+from license_plate_extractor import PlateOutsideRegion, _foot_region, read_plate  # noqa: E402
 
 app = FastAPI(title="RI-LPR worker internal test API")
 
@@ -122,6 +122,13 @@ def test_camera(camera_id: int):
         height, width = annotated.shape[:2]
         outline = np.rint(np.asarray(lane_region) * (width - 1, height - 1)).astype(np.int32)
         cv2.polylines(annotated, [outline], True, (0, 220, 255), 4)
+        # yellow: a vehicle whose bottom edge is below this line is accepted
+        # whatever the height of its plate (see license_plate_extractor.py's
+        # FOOT_OFFSET); the cyan line is where a plate must be otherwise.
+        foot = np.rint(_foot_region(lane_region) * (width - 1, height - 1)).astype(np.int32)
+        foot = foot[foot[:, 1] < height - 1]
+        if len(foot) > 1:
+            cv2.polylines(annotated, [foot], False, (255, 220, 0), 2)
 
     ocr_success = False
     ocr_text = None
