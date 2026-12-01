@@ -25,6 +25,18 @@
       <img src="/media/{{ result.image_path }}" style="max-width:100%;border-radius:var(--radius);border:1px solid var(--border);display:block;">
     {% endif %}
 
+    {% if result.plate_image_path %}
+      <div class="hint" style="margin-top:14px;">پلاک بزرگ‌شده - هر کاراکتر شناسایی‌شده شماره دارد (ترتیب از چپ به راست)</div>
+      <img src="/media/{{ result.plate_image_path }}" style="max-width:100%;border-radius:var(--radius);border:1px solid var(--border);display:block;margin-top:6px;">
+      {% if result.characters_detail %}
+      <div dir="ltr" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;">
+        {% for c in result.characters_detail %}
+        <span class="pill {{ 'neutral' if c.confidence >= 0.5 else 'danger' }}">{{ c.index }}: {{ c.char }} ({{ c.confidence }})</span>
+        {% endfor %}
+      </div>
+      {% endif %}
+    {% endif %}
+
     <div class="card" style="margin-top:16px;background:var(--surface-alt);box-shadow:none;">
       {% if result.ocr_success %}
         <div class="hint">پلاک تشخیص داده‌شده (فرمت راهکاران)</div>

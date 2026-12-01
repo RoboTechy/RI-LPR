@@ -491,7 +491,11 @@ def read_plate(image_name, char_model_path=DEFAULT_CHAR_MODEL_PATH,
         return_vehicle_crop=True, return_boxes=True, lane_region=lane_region)
 
     char_model = _get_char_detector(char_model_path)
-    results = char_model(plate_crop, verbose=False)[0]
+    # agnostic_nms: two overlapping boxes of DIFFERENT classes on the same
+    # glyph (a "7" also read as "1" and the like) are merged into the more
+    # confident one. By default NMS runs per class, so such a double read
+    # survived and made a clean plate fail the exact-8-characters check.
+    results = char_model(plate_crop, verbose=False, agnostic_nms=True)[0]
 
     detections = []
     for box in results.boxes:

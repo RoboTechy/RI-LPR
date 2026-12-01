@@ -168,6 +168,23 @@ def test_camera(camera_id: int):
             # dump, so what's shown on this test page matches reality.
             short_format = format_plate_short([c for c, _conf in result["characters"]])
 
+    # The plate itself, enlarged, with each detected character numbered, and
+    # the characters with their confidence - to see WHY a clear-looking plate
+    # failed (an extra box, a low-confidence digit, a merged pair).
+    plate_image_path = None
+    characters_detail = []
+    if result is not None and result.get("plate_crop") is not None:
+        crop = result["plate_crop"]
+        boxes = result.get("character_boxes") or []
+        scale = max(1.0, 480.0 / max(crop.shape[1], 1))
+        big = cv2.resize(crop, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC) if scale > 1.0 else crop.copy()
+        for index, ((char, conf), box) in enumerate(zip(result["characters"], boxes), start=1):
+            x1, y1, x2, y2 = (int(v * scale) for v in box)
+            cv2.rectangle(big, (x1, y1), (x2, y2), (0, 255, 0), 1)
+            cv2.putText(big, str(index), (x1, max(y1 - 3, 10)), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (255, 255, 0), 1, cv2.LINE_AA)
+            characters_detail.append({"index": index, "char": char, "confidence": round(float(conf), 2)})
+        plate_image_path = save_image(big, "camera_tests")
+
     image_path = save_image(annotated, "camera_tests")
 
     return {
@@ -179,6 +196,8 @@ def test_camera(camera_id: int):
         "ocr_reason": ocr_reason,
         "characters_detected": characters_detected,
         "image_path": image_path,
+        "plate_image_path": plate_image_path,
+        "characters_detail": characters_detail,
     }
 
 
