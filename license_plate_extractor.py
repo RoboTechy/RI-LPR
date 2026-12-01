@@ -191,6 +191,31 @@ VEHICLE_CLASS_IDS = (2, 5, 7)
 MAX_VEHICLES_TRIED = 4
 
 
+# A truck standing in front of the barriers has its plate at a height that
+# depends on the truck (a cab-over FAW's is much higher than a bonneted
+# truck's), so a border on the plate's height alone cannot fit them all. A
+# vehicle whose BOTTOM edge is well below the barrier tops - its wheels on
+# this side of the barrier, which a truck on another lane behind the barrier
+# never shows - is accepted whatever the height of its plate. The "foot"
+# region is the plate region moved down by this much of the frame height.
+FOOT_OFFSET = 0.14
+# Plates tried per vehicle when the first one does not read: the plate
+# detector can also report a headlamp or a sticker as a plate.
+MAX_PLATE_CANDIDATES = 3
+_foot_regions = {}
+
+
+def _foot_region(lane_region):
+    key = tuple(tuple(point) for point in lane_region)
+    region = _foot_regions.get(key)
+    if region is None:
+        points = np.asarray(lane_region, dtype=np.float32).copy()
+        movable = points[:, 1] < 1.0
+        points[movable, 1] = np.minimum(points[movable, 1] + FOOT_OFFSET, 1.0)
+        _foot_regions[key] = region = points
+    return region
+
+
 class PlateOutsideRegion(ValueError):
     """A plate WAS found, but outside the lane's region. Only raised when the
     caller asks for it (report_rejected=True - the admin panel's test page,
@@ -256,17 +281,25 @@ def _get_plate_detector(plate_model_path):
     return _thread_local.plate_detectors[plate_model_path]
 
 
-def _detect_plate_box(cropped_vehicle_image, plate_model_path, accept_box=None):
-    """Return the plate's (xmin, ymin, xmax, ymax) in cropped_vehicle_image, or None if not found."""
+def _detect_plate_boxes(cropped_vehicle_image, plate_model_path, accept_box=None, limit=1):
+    """The plate boxes (xmin, ymin, xmax, ymax in cropped_vehicle_image) that
+    pass accept_box, best first, at most `limit`; [] if none. The plate
+    detector's own results come first; only when none of them is acceptable
+    does the slower general-purpose detector get a go."""
     if not Path(plate_model_path).exists():
         print(f"{plate_model_path} not found, falling back to {FALLBACK_PLATE_MODEL_PATH}")
         plate_model_path = FALLBACK_PLATE_MODEL_PATH
     model = _get_plate_detector(plate_model_path)
     results = model(cropped_vehicle_image, verbose=False)
+    found = []
     for detection in results[0].boxes:
         box = detection.xyxy[0].cpu().numpy()
         if accept_box is None or accept_box(box):
-            return box
+            found.append(box)
+            if len(found) >= limit:
+                return found
+    if found:
+        return found
 
     print(f"{plate_model_path} found no plate, trying general-purpose fallback detector "
           f"(handles vehicle types it wasn't trained on, e.g. trucks)")
@@ -275,13 +308,22 @@ def _detect_plate_box(cropped_vehicle_image, plate_model_path, accept_box=None):
         bounds = detection.bounding_box
         box = np.array([bounds.x1, bounds.y1, bounds.x2, bounds.y2], dtype=float)
         if accept_box is None or accept_box(box):
-            return box
-    return None
+            found.append(box)
+            if len(found) >= limit:
+                break
+    return found
+
+
+def _detect_plate_box(cropped_vehicle_image, plate_model_path, accept_box=None):
+    """Return the plate's (xmin, ymin, xmax, ymax) in cropped_vehicle_image, or None if not found."""
+    boxes = _detect_plate_boxes(cropped_vehicle_image, plate_model_path, accept_box, limit=1)
+    return boxes[0] if boxes else None
 
 
 def detect_and_crop_plate(image_name, debug=False, show=False, prefix="image",
                            plate_model_path=DEFAULT_PLATE_MODEL_PATH,
-                           return_vehicle_crop=False, return_boxes=False, lane_region=None, report_rejected=False):
+                           return_vehicle_crop=False, return_boxes=False, lane_region=None, report_rejected=False,
+                           candidates_out=None):
     """Detect the car/truck, then the plate within it, and return the cropped plate image (RGB).
 
     Split out of extract_digits() so other pipelines (e.g. a character
@@ -316,10 +358,13 @@ def detect_and_crop_plate(image_name, debug=False, show=False, prefix="image",
     # to the original small-dataset weights if that model isn't present,
     # then to a general-purpose detector if even that finds nothing)
     car_bbox = cropped_car_image = license_box = None
+    plate_boxes = []
+    wanted = MAX_PLATE_CANDIDATES if candidates_out is not None else 1
     if lane_region is None:
         car_bbox = sorted_car_boxes[0]
         cropped_car_image = img[int(car_bbox[1]):int(car_bbox[3]), int(car_bbox[0]):int(car_bbox[2])]
-        license_box = _detect_plate_box(cropped_car_image, plate_model_path)
+        plate_boxes = _detect_plate_boxes(cropped_car_image, plate_model_path, limit=wanted)
+        license_box = plate_boxes[0] if plate_boxes else None
     else:
         # The lane region is where a line's PLATE has to be - not where
         # the truck is. A vehicle counts if (and only if) a plate on it
@@ -330,8 +375,13 @@ def detect_and_crop_plate(image_name, debug=False, show=False, prefix="image",
         height, width = img.shape[:2]
         region = np.asarray(lane_region, dtype=np.float32)
 
+        foot_region = _foot_region(lane_region)
+
         def inside(x, y):
             return cv2.pointPolygonTest(region, (float(x) / width, float(y) / height), False) >= 0
+
+        def foot_inside(x, y):
+            return cv2.pointPolygonTest(foot_region, (float(x) / width, float(y) / height), False) >= 0
 
         mask = _region_mask(lane_region)
         touching = [box for box in sorted_car_boxes if _box_touches_region(mask, box, width, height)]
@@ -345,17 +395,23 @@ def detect_and_crop_plate(image_name, debug=False, show=False, prefix="image",
             # the old rule (where the truck's bottom edge is) now only
             # tells a vehicle whose plate can't be seen apart from no
             # vehicle at all - see camera_worker's presence tracking
-            if inside((candidate[0] + candidate[2]) / 2, min(float(candidate[3]), height - 1)):
+            bottom_center = ((candidate[0] + candidate[2]) / 2, min(float(candidate[3]), height - 1))
+            feet_in_lane = foot_inside(*bottom_center)
+            if feet_in_lane or inside(*bottom_center):
                 vehicle_in_lane = True
 
-            def plate_in_region(box, x1=x1, y1=y1):
-                return inside((box[0] + box[2]) / 2 + x1, (box[1] + box[3]) / 2 + y1)
+            def acceptable(box, x1=x1, y1=y1, feet_in_lane=feet_in_lane):
+                # wheels on this side of the barrier: any plate on the
+                # vehicle will do; otherwise the plate itself has to be
+                # inside the region
+                return feet_in_lane or inside((box[0] + box[2]) / 2 + x1, (box[1] + box[3]) / 2 + y1)
 
-            plate = _detect_plate_box(crop, plate_model_path, accept_box=plate_in_region)
-            if plate is not None:
+            found = _detect_plate_boxes(crop, plate_model_path, accept_box=acceptable, limit=wanted)
+            if found:
                 car_bbox = np.array([x1, y1, x2, y2], dtype=float)
                 cropped_car_image = crop
-                license_box = plate
+                plate_boxes = found
+                license_box = found[0]
                 break
         if license_box is None:
             if report_rejected:
@@ -399,6 +455,18 @@ def detect_and_crop_plate(image_name, debug=False, show=False, prefix="image",
         plt.savefig(f"{prefix}_cropped_license_plate_image.png", bbox_inches='tight')
         if show:
             plt.show()
+
+    if candidates_out is not None:
+        # every plate worth trying on this vehicle, best first, as the same
+        # 4-tuple a return_vehicle_crop + return_boxes call gives for one
+        for box in plate_boxes:
+            candidates_out.append((
+                cropped_car_image[int(box[1]):int(box[3]), int(box[0]):int(box[2])],
+                cropped_car_image,
+                car_bbox,
+                (float(box[0]) + float(car_bbox[0]), float(box[1]) + float(car_bbox[1]),
+                 float(box[2]) + float(car_bbox[0]), float(box[3]) + float(car_bbox[1])),
+            ))
 
     if return_boxes:
         plate_box_full = (
@@ -547,12 +615,29 @@ def read_plate(image_name, char_model_path=DEFAULT_CHAR_MODEL_PATH,
                    ORIGINAL image's coordinate space - both boxes can be
                    drawn directly on the same full frame
     """
-    plate_crop, vehicle_crop, vehicle_box, plate_box = detect_and_crop_plate(
+    candidates = []
+    detect_and_crop_plate(
         image_name, plate_model_path=plate_model_path,
         return_vehicle_crop=True, return_boxes=True, lane_region=lane_region,
-        report_rejected=report_rejected)
+        report_rejected=report_rejected, candidates_out=candidates)
 
     char_model = _get_char_detector(char_model_path)
+    best_failure = None
+    for plate_crop, vehicle_crop, vehicle_box, plate_box in candidates:
+        result = _read_characters(char_model, plate_crop, vehicle_crop, vehicle_box, plate_box)
+        if result["success"]:
+            return result
+        # no candidate read: report the one that looks most like a plate
+        # (closest to 8 characters, then the most confident)
+        score = (-abs(len(result["characters"]) - PLATE_LENGTH), sum(c for _n, c in result["characters"]))
+        if best_failure is None or score > best_failure[0]:
+            best_failure = (score, result)
+    return best_failure[1]
+
+
+def _read_characters(char_model, plate_crop, vehicle_crop, vehicle_box, plate_box):
+    """Runs the character detector on one plate crop and applies the format
+    check - see read_plate() for the result's shape."""
     # agnostic_nms: two overlapping boxes of DIFFERENT classes on the same
     # glyph (a "7" also read as "1" and the like) are merged into the more
     # confident one. By default NMS runs per class, so such a double read
