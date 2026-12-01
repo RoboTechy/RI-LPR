@@ -577,7 +577,31 @@ def camera_loop(camera_id: int):
         time.sleep(5)  # brief pause before reconnecting
 
 
+# All six streams timing out at the same instant means either the network /
+# cameras dropped, or the whole worker process stood still (a call holding the
+# GIL, a CPU stall) - this tells the two apart. A watchdog thread wakes every
+# 0.5 s; if it is late by more than STALL_WARN_SECONDS the process stalled, and
+# if it does not get to re-arm faulthandler within STALL_DUMP_SECONDS,
+# faulthandler (a C thread that does not need the GIL) prints the stack of
+# every thread - showing what held everything up.
+STALL_WARN_SECONDS = 1.0
+STALL_DUMP_SECONDS = 3.0
+
+
+def stall_watchdog():
+    import faulthandler
+
+    while True:
+        faulthandler.dump_traceback_later(STALL_DUMP_SECONDS, repeat=False, file=sys.stderr)
+        before = time.monotonic()
+        time.sleep(0.5)
+        lag = time.monotonic() - before - 0.5
+        if lag > STALL_WARN_SECONDS:
+            log.warning("the whole worker process stalled for about %.1f s (every camera, not one)", lag)
+
+
 def main():
+    threading.Thread(target=stall_watchdog, name="stall-watchdog", daemon=True).start()
     Base.metadata.create_all(bind=engine)  # idempotent - in case this starts before the API container
     apply_column_migrations()
 
