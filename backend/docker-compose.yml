@@ -43,6 +43,12 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg2://ri_lpr:ri_lpr@db:5432/ri_lpr
       MEDIA_ROOT: /app/backend/media
+      # Thread pools of the PyTorch vehicle detector: by default one per
+      # core (20) for every camera thread, spinning while idle - that kept
+      # the worker at ~1000% CPU. Size via WORKER_INFERENCE_THREADS in .env.
+      OMP_NUM_THREADS: ${WORKER_INFERENCE_THREADS:-2}
+      MKL_NUM_THREADS: ${WORKER_INFERENCE_THREADS:-2}
+      OMP_WAIT_POLICY: PASSIVE
       # RTSP video over TCP instead of FFmpeg's default of UDP first. All
       # six cameras (H.265) were dropping and reconnecting at the same
       # instant every minute or two, with "hevc: Error constructing the

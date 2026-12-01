@@ -1,3 +1,4 @@
+import os
 import threading
 from pathlib import Path
 
@@ -6,6 +7,42 @@ import numpy as np
 import matplotlib.pyplot as plt
 import torch
 from ultralytics import YOLO
+
+# CPU use: every camera thread has its own model sessions, and by default each
+# session starts a thread pool as big as the machine (20 cores here) whose
+# threads then spin while waiting for work. Six cameras made the worker burn
+# ~10 cores around the clock and starved the video readers (all six streams
+# timing out together). So each ONNX session gets a small pool that does not
+# spin; the PyTorch vehicle detector's pools are limited by OMP_NUM_THREADS /
+# OMP_WAIT_POLICY in docker-compose.yml. WORKER_INFERENCE_THREADS (default 2)
+# sets the size.
+INFERENCE_THREADS = max(1, int(os.environ.get("WORKER_INFERENCE_THREADS", "2")))
+
+
+def _limit_onnxruntime_threads():
+    import onnxruntime as ort
+
+    original = ort.InferenceSession
+    if getattr(original, "_ri_lpr_limited", False):
+        return
+
+    def limited(path_or_bytes, sess_options=None, *args, **kwargs):
+        if sess_options is None:
+            sess_options = ort.SessionOptions()
+            sess_options.intra_op_num_threads = INFERENCE_THREADS
+            sess_options.inter_op_num_threads = 1
+            sess_options.add_session_config_entry("session.intra_op.allow_spinning", "0")
+        return original(path_or_bytes, sess_options, *args, **kwargs)
+
+    limited._ri_lpr_limited = True
+    limited.__wrapped__ = original
+    ort.InferenceSession = limited
+
+
+try:
+    _limit_onnxruntime_threads()
+except ImportError:  # onnxruntime not installed (e.g. a test box): nothing to limit
+    pass
 
 # Every active camera's polling thread (camera_worker.py's camera_loop(),
 # one per line) AND the admin panel's on-demand "تست تشخیص پلاک" button
